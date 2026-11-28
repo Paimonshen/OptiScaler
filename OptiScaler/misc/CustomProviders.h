@@ -5,6 +5,8 @@
 #include <plugins/PluginApi.h>
 #include <proxies/KernelBase_Proxy.h>
 #include <proxies/Ntdll_Proxy.h>
+#include <fsr4/FSR4Models.h>
+#include <fsr4/FSR4Presets.h>
 
 #include <filesystem>
 #include <map>
@@ -237,6 +239,34 @@ inline Exports Load(const std::string& name, Kind kind)
     }
 
     LOG_INFO("Loaded custom {} from {}", name, wstring_to_string(path.wstring()));
+
+    // **The provider classes live in the original a proxy forwards to.** A custom upscaler's
+    // amd_fidelityfx_upscaler_dx12.dll may be a proxy (DLSS-NR's is): it forwards the five ffx* calls to
+    // the real upscaler beside it as "<its own name>_nr_orig.dll". FSR4Models and FSR4Presets have to be
+    // hooked on that original, or the module reports no FSR 4 models and a menu shows none of FSR 4.1's.
+    // Nothing happens for an ordinary upscaler: it has no such file beside it.
+    {
+        std::wstring beside = path.wstring();
+        auto dot = beside.rfind(L'.');
+        if (dot != std::wstring::npos)
+        {
+            beside = beside.substr(0, dot) + L"_nr_orig.dll";
+            if (GetFileAttributesW(beside.c_str()) != INVALID_FILE_ATTRIBUTES)
+            {
+                auto original = NtdllProxy::LoadLibraryExW_Ldr(beside.c_str(), NULL, NULL);
+                if (original != nullptr)
+                {
+                    FSR4Presets::Hook(original);
+                    FSR4Models::Hook(original);
+                    LOG_INFO("Hooked the original beside a custom proxy: {}", wstring_to_string(beside));
+                }
+                else
+                {
+                    LOG_WARN("Couldn't load the original beside a custom proxy: {}", wstring_to_string(beside));
+                }
+            }
+        }
+    }
 
     // Folder name is the plugin name, the dlls themselves mostly have the standard names
     PluginApi::InitPlugin(dll, (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(dll, OPTI_PLUGIN_INIT_NAME),
