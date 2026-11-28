@@ -532,6 +532,40 @@ class FfxApiProxy
 
             wchar_t modulePath[MAX_PATH];
             DWORD len = GetModuleFileNameW(upscaling_dx12.dll, modulePath, MAX_PATH);
+
+            // **The original a forwarding proxy keeps beside itself.** A module loaded under an FFX DLL's
+            // name may be a proxy: it forwards the five ffx* calls to the real upscaler, which sits beside
+            // it as "<its own name>_nr_orig.dll" (DLSS-NR's proxies do this, and so does any DLSS-NR ffx
+            // proxy in a custom upscaler's folder). The provider classes FSR4Models looks for live in that
+            // original, so without this the proxy reports no models and FSR 4.1's models never appear.
+            // Nothing happens for an ordinary upscaler: it has no such file beside it.
+            if (len != 0 && len < MAX_PATH)
+            {
+                std::wstring originalPath(modulePath);
+                auto dot = originalPath.rfind(L'.');
+                auto slash = originalPath.rfind(L'\\');
+                if (dot != std::wstring::npos && slash != std::wstring::npos && dot > slash)
+                {
+                    originalPath = originalPath.substr(0, dot) + L"_nr_orig.dll";
+                    if (GetFileAttributesW(originalPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+                    {
+                        auto beside = KernelBaseProxy::LoadLibraryExW_()(originalPath.c_str(), nullptr,
+                                                                        LOAD_WITH_ALTERED_SEARCH_PATH);
+                        if (beside != nullptr && beside != upscaling_dx12.dll)
+                        {
+                            FSR4Presets::Hook(beside);
+                            FSR4Models::Hook(beside);
+                            LOG_INFO("Hooked the original beside a proxy: {}",
+                                     wstring_to_string(originalPath));
+                        }
+                        else
+                        {
+                            LOG_WARN("Couldn't load the original beside {}", wstring_to_string(originalPath));
+                        }
+                    }
+                }
+            }
+
             upscaling_dx12.filePath = std::wstring(modulePath);
 
             LOG_INFO("Loaded from {}", wstring_to_string(upscaling_dx12.filePath));
