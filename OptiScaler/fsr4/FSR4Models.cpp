@@ -105,7 +105,14 @@ bool hkIsSupported(void* provider, void* device)
 
         // FFX's INT8 check passes on some non AMD GPUs, there FSR 4 needs Fsr4GpuSupport
         auto gpu = IdentifyGpu::getPrimaryGpu();
-        auto blocked = gpu.fsr4Support == FSR4Support::None && gpu.vendorId != VendorId::AMD;
+        // **A support level the user chose overrides this.** Fsr4GpuSupport exists to run FSR 4 where
+        // detection says no, and the INT8 providers are the ones built for that (their modelProviders entry
+        // ignores FFX's own check). Blocking a non-AMD GPU unconditionally made the setting do nothing there:
+        // the model was enumerable and then refused at the support check, which is the "no FSR 4 models"
+        // a DLSS-NR proxy showed on Intel. Detection still decides when nothing is forced.
+        auto forced = Config::Instance()->Fsr4GpuSupport.has_value() &&
+                      *Config::Instance()->Fsr4GpuSupport != FSR4Support::None;
+        auto blocked = gpu.fsr4Support == FSR4Support::None && gpu.vendorId != VendorId::AMD && !forced;
         lock.unlock();
 
         auto supported = o_IsSupported(provider, device);

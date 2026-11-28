@@ -26,6 +26,42 @@ std::mutex patchedDllsMutex;
 // Driver dll that gets itself for every FFX SDK dll it looks up while it sets its SDK version
 std::atomic<HMODULE> primingDll = nullptr;
 
+// **The original a forwarding proxy keeps beside itself.** A module loaded under an FFX DLL's name may
+// be a proxy: it forwards the five ffx* calls to the real upscaler, which sits beside it as
+// "<its own name>_nr_orig.dll". That original is the module with the FSR 4 provider classes, and it is
+// what FFX's own provider enumeration ends up calling, so the model hooks have to be put on it as well
+// as on the proxy. Nothing happens for an ordinary upscaler, which has no such file.
+static void HookOriginalBeside(HMODULE module)
+{
+    wchar_t path[MAX_PATH] {};
+    if (GetModuleFileNameW(module, path, MAX_PATH) == 0)
+        return;
+
+    wchar_t original[MAX_PATH + 16] {};
+    wchar_t* dot = wcsrchr(path, L'.');
+    wchar_t* slash = wcsrchr(path, L'\\');
+    if (dot == nullptr || slash == nullptr || dot < slash || wcscmp(dot, L".dll") != 0)
+        return;
+
+    *dot = L'\0';
+    swprintf_s(original, L"%s_nr_orig.dll", path);
+
+    if (GetFileAttributesW(original) == INVALID_FILE_ATTRIBUTES)
+        return;
+
+    auto beside = KernelBaseProxy::LoadLibraryExW_()(original, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (beside == nullptr || beside == module)
+    {
+        LOG_WARN(L"Couldn't load the original beside {} (error {})", original, GetLastError());
+        return;
+    }
+
+    FSR4Presets::Hook(beside);
+    FSR4Models::Hook(beside);
+
+    LOG_INFO(L"Hooked the original beside a proxy: {}", original);
+}
+
 std::vector<FSR4DriverDll*>& DriverDlls()
 {
     static std::vector<FSR4DriverDll*> dlls;
@@ -215,6 +251,13 @@ HMODULE FSR4DriverDll::Load()
 
                        FSR4Presets::Hook(module);
                        FSR4Models::Hook(module);
+
+                       // A proxy that forwards FFX calls to an original beside it keeps the original under
+                       // another name (<name>_nr_orig.dll, DLSS-NR's libxess/ffx proxies do this). The
+                       // original is where the FSR 4 provider classes live, so a module the proxy had handed
+                       // over would report no models at all. Hook the original too: Hook is safe per module
+                       // and the support check it patches is the original's, which is what FFX then calls.
+                       HookOriginalBeside(module);
 
                        _module = module;
                    });
